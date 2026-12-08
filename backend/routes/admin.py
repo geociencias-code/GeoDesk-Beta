@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from utils.jwt_auth import require_admin, TokenData
+from utils.local_insar_bridge import get_local_worker_overview, set_local_worker_paused
 from utils.timeseries_parquet import VOLCANOES, list_all_available, parquet_path
 from utils.shared_storage import get_shared_dir
 
@@ -106,7 +107,30 @@ def get_storage_status(current_user: TokenData = Depends(require_admin)):
         "ok": True,
         "shared_storage": shared_status,
         "volcanoes": volcanoes_status,
+        "local_insar": get_local_worker_overview(),
     }
+
+
+@router.get("/local-insar/status")
+def get_local_insar_status(current_user: TokenData = Depends(require_admin)):
+    """Devuelve el estado de coordinación en Redis del servicio insar-worker."""
+    return {"ok": True, **get_local_worker_overview()}
+
+
+@router.post("/local-insar/pause")
+def pause_local_insar(current_user: TokenData = Depends(require_admin)):
+    """Pausa el procesamiento local de interferogramas en insar-worker."""
+    set_local_worker_paused(True)
+    logger.warning("[Admin] insar-worker pausado por '%s'.", current_user.username)
+    return {"ok": True, "paused": True, "by": current_user.username}
+
+
+@router.post("/local-insar/resume")
+def resume_local_insar(current_user: TokenData = Depends(require_admin)):
+    """Reanuda el procesamiento local de interferogramas en insar-worker."""
+    set_local_worker_paused(False)
+    logger.info("[Admin] insar-worker reanudado por '%s'.", current_user.username)
+    return {"ok": True, "paused": False, "by": current_user.username}
 
 
 @router.get("/debug-redis")

@@ -1,0 +1,49 @@
+services:
+  insar-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    cpuset: "0,1,2,3"
+    mem_limit: 8g
+    memswap_limit: 14g
+    environment:
+      - RUST_LOG=${RUST_LOG:-info}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+      - ASF_USERNAME=${ASF_USERNAME:-${HYP3_USERNAME}}
+      - ASF_PASSWORD=${ASF_PASSWORD:-${HYP3_PASSWORD}}
+      - HYP3_USERNAME=${HYP3_USERNAME:-}
+      - HYP3_PASSWORD=${HYP3_PASSWORD:-}
+      - SHARED_BASE_DIR=/app/alaska_descargas/shared
+      - CACHE_DIR=/app/alaska_descargas/.local_insar_cache
+      - WORK_DIR=/tmp/insar_work
+      - ISCE_PYTHON=/opt/conda/bin/python3
+      - SCRIPTS_DIR=/app/scripts
+      - ISCE_THREADS=${ISCE_THREADS:-4}
+      - MIN_FREE_DISK_GB=${MIN_FREE_DISK_GB:-35}
+      - MAX_SLC_CACHE_GB=${MAX_SLC_CACHE_GB:-30}
+      - POLL_INTERVAL_SECS=${POLL_INTERVAL_SECS:-15}
+      - JOB_TIMEOUT_SECS=${JOB_TIMEOUT_SECS:-14400}
+      - HTTP_PORT=8090
+    volumes:
+      - geodesk_downloads:/app/alaska_descargas
+    networks:
+      - geodesk_net
+    expose:
+      - "8090"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8090/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  geodesk_downloads:
+    external: true
+    name: ${GEODESK_DOWNLOADS_VOLUME:-mintpy-analysis-geodesk-jiq1qs_geodesk_downloads}
+
+networks:
+  geodesk_net:
+    external: true
+    name: ${GEODESK_NETWORK:-mintpy-analysis-geodesk-jiq1qs_default}

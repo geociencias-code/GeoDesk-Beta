@@ -8,6 +8,12 @@ from celery import shared_task, chain
 from redis import Redis
 
 from utils.hyp3_client import check_hyp3_quota, submit_insar_jobs
+from utils.local_insar_bridge import (
+    enqueue_local_insar_pairs,
+    get_local_job_status,
+    is_local_insar_enabled,
+    mark_main_busy,
+)
 from utils.timeseries_parquet import VOLCANOES, save_from_mintpy_timeseries_h5
 from utils.shared_storage import (
     get_shared_dir,
@@ -156,6 +162,26 @@ def pipeline_submit_hyp3(self, track: int, frame: int, year: int,
         username = os.getenv("HYP3_USERNAME")
         password = os.getenv("HYP3_PASSWORD")
         if not check_hyp3_quota(username, password, required_credits=len(new_pairs)):
+            if is_local_insar_enabled():
+                logger.warning(
+                    "[%s] Cuota insuficiente en HyP3 (requeridos: %d). "
+                    "Delegando %d pares al servicio local (insar-worker).",
+                    group_label, len(new_pairs), len(new_pairs),
+                )
+                local_job_ids = enqueue_local_insar_pairs(
+                    new_pairs, track, frame, year, looks="20x4"
+                )
+                _refresh_lock(track, frame, year, task_id)
+                return {
+                    "job_ids": [],
+                    "local_job_ids": local_job_ids,
+                    "track": track,
+                    "frame": frame,
+                    "year": year,
+                    "lock_task_id": task_id,
+                    "source": "local_insar",
+                }
+
             logger.warning(
                 "[%s] Cuota insuficiente en HyP3 (requeridos: %d). "
                 "Reintentando en 3 días. (Intento %d/%d)",
@@ -171,9 +197,32 @@ def pipeline_submit_hyp3(self, track: int, frame: int, year: int,
         summaries = submit_insar_jobs(new_pairs, project_name, username, password)
         job_ids = [s["job_id"] for s in summaries if s.get("job_id")]
 
-        logger.info("[%s] %d trabajos enviados exitosamente a HyP3.", group_label, len(job_ids))
+        submitted_pairs = {
+            (s.get("granule1"), s.get("granule2"))
+            for s in summaries
+            if s.get("job_id")
+        }
+        failed_pairs = [
+            (g1, g2) for g1, g2 in new_pairs
+            if (g1, g2) not in submitted_pairs
+        ]
+        local_job_ids = []
+        if failed_pairs and is_local_insar_enabled():
+            logger.warning(
+                "[%s] %d pares no pudieron enviarse a HyP3; delegando a servicio local.",
+                group_label, len(failed_pairs),
+            )
+            local_job_ids = enqueue_local_insar_pairs(
+                failed_pairs, track, frame, year, looks="20x4"
+            )
+
+        logger.info(
+            "[%s] Enviados — HyP3: %d, Local: %d.",
+            group_label, len(job_ids), len(local_job_ids),
+        )
         return {
             "job_ids": job_ids,
+            "local_job_ids": local_job_ids,
             "track": track,
             "frame": frame,
             "year": year,
@@ -192,85 +241,122 @@ def pipeline_submit_hyp3(self, track: int, frame: int, year: int,
 # TAREA 2: Esperar a HyP3 y descargar al directorio compartido
 # ---------------------------------------------------------------------------
 
-@shared_task(bind=True, max_retries=168, default_retry_delay=3600, queue="geodesk_heavy")
+@shared_task(bind=True, max_retries=500, default_retry_delay=600, queue="geodesk_heavy")
 def pipeline_wait_and_download(self, prev_result: dict):
-    """Espera a que los trabajos de HyP3 terminen y los descarga al shared/.
-    Descarga solo ZIPs que no existan ya (comprueba por nombre de archivo).
-    Reintenta cada hora, hasta 1 semana.
+    """Espera a que los trabajos de HyP3 y/o insar-worker terminen y los
+    deja disponibles en shared/. Descarga solo ZIPs de HyP3 que no existan ya.
     """
-    job_ids = prev_result.get("job_ids", [])
-    track   = prev_result.get("track")
-    frame   = prev_result.get("frame")
-    year    = prev_result.get("year")
-    group_label = f"track{track}_frame{frame}-{year}"
+    job_ids       = prev_result.get("job_ids", [])
+    local_job_ids = prev_result.get("local_job_ids", [])
+    track         = prev_result.get("track")
+    frame         = prev_result.get("frame")
+    year          = prev_result.get("year")
+    lock_task_id  = prev_result.get("lock_task_id")
+    group_label   = f"track{track}_frame{frame}-{year}"
 
-    if not job_ids:
+    if not job_ids and not local_job_ids:
         logger.info("[%s] Sin job_ids que esperar. Pasando al procesamiento.", group_label)
         _release_lock(track, frame, year)
         return prev_result
-
-    logger.info("[%s] Revisando estado de %d trabajos en HyP3...",
-                group_label, len(job_ids))
-    username = os.getenv("HYP3_USERNAME")
-    password = os.getenv("HYP3_PASSWORD")
-    hyp3 = sdk.HyP3(username=username, password=password)
 
     pending = 0
     failed = 0
     completed_jobs = []
 
-    for jid in job_ids:
-        try:
-            job = hyp3.get_job_by_id(jid)
-            if not job.complete():
+    if job_ids:
+        logger.info("[%s] Revisando estado de %d trabajos en HyP3...",
+                    group_label, len(job_ids))
+        username = os.getenv("HYP3_USERNAME")
+        password = os.getenv("HYP3_PASSWORD")
+        hyp3 = sdk.HyP3(username=username, password=password)
+
+        for jid in job_ids:
+            try:
+                job = hyp3.get_job_by_id(jid)
+                if not job.complete():
+                    pending += 1
+                elif job.status_code == "FAILED":
+                    failed += 1
+                elif job.status_code == "SUCCEEDED":
+                    completed_jobs.append(job)
+            except Exception as e:
+                logger.error("[%s] Error consultando job %s: %s", group_label, jid, e)
                 pending += 1
-            elif job.status_code == "FAILED":
-                failed += 1
-            elif job.status_code == "SUCCEEDED":
-                completed_jobs.append(job)
-        except Exception as e:
-            logger.error("[%s] Error consultando job %s: %s", group_label, jid, e)
-            pending += 1
 
-    if pending > 0:
-        logger.info("[%s] %d trabajos pendientes. Reintentando en 1 hora.",
-                    group_label, pending)
-        raise self.retry(countdown=3600)
+    local_pending = 0
+    local_failed = 0
+    local_completed = 0
 
-    logger.info("[%s] Todos terminados. %d éxitos, %d fallos.",
-                group_label, len(completed_jobs), failed)
+    if local_job_ids:
+        existing_keys = get_existing_pair_keys(track, frame, year)
+        for ljid in local_job_ids:
+            status_info = get_local_job_status(ljid)
+            pair_key = status_info.get("pair_key") if status_info else None
+            if not pair_key and ljid.startswith("local_"):
+                parts = ljid.split("_")
+                if len(parts) >= 6:
+                    pair_key = f"{parts[-2]}_{parts[-1]}"
 
-    if not completed_jobs:
+            st = status_info.get("status") if status_info else None
+            if st == "succeeded" or (pair_key and pair_key in existing_keys):
+                local_completed += 1
+            elif st == "failed":
+                local_failed += 1
+            else:
+                local_pending += 1
+
+        logger.info(
+            "[%s] Estado insar-worker local (%d): completados=%d, pendientes=%d, fallidos=%d.",
+            group_label, len(local_job_ids), local_completed, local_pending, local_failed,
+        )
+
+    if pending > 0 or local_pending > 0:
+        if lock_task_id:
+            _refresh_lock(track, frame, year, lock_task_id)
+        delay = 600 if (pending == 0 and local_pending > 0) else 3600
+        logger.info(
+            "[%s] Trabajos pendientes (HyP3=%d, Local=%d). Reintentando en %d s.",
+            group_label, pending, local_pending, delay,
+        )
+        raise self.retry(countdown=delay)
+
+    logger.info(
+        "[%s] Todos terminados — HyP3(éxitos=%d, fallos=%d) | Local(éxitos=%d, fallos=%d).",
+        group_label, len(completed_jobs), failed, local_completed, local_failed,
+    )
+
+    if not completed_jobs and local_completed == 0:
         _release_lock(track, frame, year)
-        raise ValueError(f"[{group_label}] Todos los trabajos de HyP3 fallaron.")
+        raise ValueError(f"[{group_label}] Todos los trabajos de HyP3 y locales fallaron.")
 
-    # Descargar al directorio compartido
+    # Descargar al directorio compartido (los trabajos locales ya escribieron allí)
     shared_dir = get_shared_dir(track, frame, year)
     shared_dir.mkdir(parents=True, exist_ok=True)
 
-    # Construir el conjunto de nombres ya presentes para no re-descargar
-    existing_names = {f.name for f in shared_dir.glob("*.zip")}
+    if completed_jobs:
+        # Construir el conjunto de nombres ya presentes para no re-descargar
+        existing_names = {f.name for f in shared_dir.glob("*.zip")}
 
-    downloaded = 0
-    skipped = 0
-    for job in completed_jobs:
-        try:
-            # HyP3 SDK indica los archivos disponibles antes de descargar
-            for file_info in job.files:
-                filename = Path(file_info["filename"]).name
-                if filename in existing_names:
-                    logger.info("[%s] ZIP ya existe, omitiendo: %s", group_label, filename)
-                    skipped += 1
-                    continue
-                job.download_files(str(shared_dir))
-                downloaded += 1
-        except Exception as e:
-            logger.error("[%s] Error descargando job %s: %s", group_label, job.job_id, e)
+        downloaded = 0
+        skipped = 0
+        for job in completed_jobs:
+            try:
+                # HyP3 SDK indica los archivos disponibles antes de descargar
+                for file_info in job.files:
+                    filename = Path(file_info["filename"]).name
+                    if filename in existing_names:
+                        logger.info("[%s] ZIP ya existe, omitiendo: %s", group_label, filename)
+                        skipped += 1
+                        continue
+                    job.download_files(str(shared_dir))
+                    downloaded += 1
+            except Exception as e:
+                logger.error("[%s] Error descargando job %s: %s", group_label, job.job_id, e)
 
-    logger.info(
-        "[%s] Descarga completada — nuevos: %d, omitidos (ya existían): %d.",
-        group_label, downloaded, skipped,
-    )
+        logger.info(
+            "[%s] Descarga HyP3 completada — nuevos: %d, omitidos (ya existían): %d.",
+            group_label, downloaded, skipped,
+        )
     # La fase de descarga concluyó exitosamente. Se libera el lock para que el sistema
     # sepa que no hay descarga en curso.
     _release_lock(track, frame, year)
@@ -317,49 +403,51 @@ def pipeline_run_mintpy(self, prev_result: dict, volcano: str):
     products_dir = work_dir / "hyp3_products"
     products_dir.mkdir(parents=True, exist_ok=True)
 
-    # Extraer los ZIPs de shared/ hacia work_dir/hyp3_products si aún no se han extraído
-    zips = list(shared_dir.glob("*.zip"))
-    logger.info(
-        "[%s] Verificando extracción de %d ZIPs en %s...",
-        group_label, len(zips), products_dir,
-    )
-    for zpath in zips:
-        try:
-            with zipfile.ZipFile(zpath, "r") as zf:
-                # Comprobar si la carpeta ya está descomprimida
-                top_folders = {p.split('/')[0] for p in zf.namelist() if '/' in p}
-                already_extracted = any((products_dir / tf).exists() for tf in top_folders)
-                if not already_extracted:
-                    zf.extractall(products_dir)
-        except Exception as ze:
-            logger.warning("[%s] Error extrayendo %s: %s", group_label, zpath.name, ze)
-
-    logger.info(
-        "[%s] Iniciando MintPy. Productos desde: %s. "
-        "Recorte: lat=[%.4f,%.4f] lon=[%.4f,%.4f]",
-        group_label, products_dir, lat_min, lat_max, lon_min, lon_max,
-    )
-
-    try:
-        era5_key = os.getenv("ERA5_KEY")
-        _run_mintpy_pipeline(
-            work_dir=work_dir,
-            zip_dir=products_dir,   # <-- usa los productos extraídos
-            ref_lat=None,
-            ref_lon=None,
-            crop_lat_min=lat_min,
-            crop_lat_max=lat_max,
-            crop_lon_min=lon_min,
-            crop_lon_max=lon_max,
-            has_triplets=True,
-            min_coherence=MIN_COHERENCE,
-            era5_key=era5_key,
+    # Extraer los ZIPs de shared/ hacia work_dir/hyp3_products y ejecutar MintPy
+    # bajo marca main_busy para impedir que insar-worker compita por la RAM.
+    with mark_main_busy(f"pipeline_mintpy:{volcano}_{year}"):
+        zips = list(shared_dir.glob("*.zip"))
+        logger.info(
+            "[%s] Verificando extracción de %d ZIPs en %s...",
+            group_label, len(zips), products_dir,
         )
-        logger.info("[%s] MintPy completado.", group_label)
-        return {**prev_result, "volcano": volcano, "work_dir": str(work_dir)}
-    except Exception as e:
-        logger.error("[%s] Falló MintPy: %s", group_label, e)
-        raise
+        for zpath in zips:
+            try:
+                with zipfile.ZipFile(zpath, "r") as zf:
+                    # Comprobar si la carpeta ya está descomprimida
+                    top_folders = {p.split('/')[0] for p in zf.namelist() if '/' in p}
+                    already_extracted = any((products_dir / tf).exists() for tf in top_folders)
+                    if not already_extracted:
+                        zf.extractall(products_dir)
+            except Exception as ze:
+                logger.warning("[%s] Error extrayendo %s: %s", group_label, zpath.name, ze)
+
+        logger.info(
+            "[%s] Iniciando MintPy. Productos desde: %s. "
+            "Recorte: lat=[%.4f,%.4f] lon=[%.4f,%.4f]",
+            group_label, products_dir, lat_min, lat_max, lon_min, lon_max,
+        )
+
+        try:
+            era5_key = os.getenv("ERA5_KEY")
+            _run_mintpy_pipeline(
+                work_dir=work_dir,
+                zip_dir=products_dir,   # <-- usa los productos extraídos
+                ref_lat=None,
+                ref_lon=None,
+                crop_lat_min=lat_min,
+                crop_lat_max=lat_max,
+                crop_lon_min=lon_min,
+                crop_lon_max=lon_max,
+                has_triplets=True,
+                min_coherence=MIN_COHERENCE,
+                era5_key=era5_key,
+            )
+            logger.info("[%s] MintPy completado.", group_label)
+            return {**prev_result, "volcano": volcano, "work_dir": str(work_dir)}
+        except Exception as e:
+            logger.error("[%s] Falló MintPy: %s", group_label, e)
+            raise
 
 
 # ---------------------------------------------------------------------------

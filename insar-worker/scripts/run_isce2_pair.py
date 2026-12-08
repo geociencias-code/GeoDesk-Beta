@@ -88,13 +88,13 @@ def prepare_dem(bbox: List[float], dem_dir: Path, work_dir: Path) -> Path:
     import rasterio
 
     dem_dir.mkdir(parents=True, exist_ok=True)
-    # Margen de 0.35° alrededor del AOI para corregistro y geocodificación ISCE2
+    # Margen de 0.50° alrededor del AOI para corregistro y geocodificación ISCE2
     lat_min, lon_min, lat_max, lon_max = bbox
     bounds = [
-        round(lon_min - 0.35, 2),
-        round(lat_min - 0.35, 2),
-        round(lon_max + 0.35, 2),
-        round(lat_max + 0.35, 2),
+        round(lon_min - 0.50, 2),
+        round(lat_min - 0.50, 2),
+        round(lon_max + 0.50, 2),
+        round(lat_max + 0.50, 2),
     ]
     key = f"glo30_{bounds[0]}_{bounds[1]}_{bounds[2]}_{bounds[3]}".replace("-", "m").replace(".", "p")
     cached_tif = dem_dir / f"{key}.tif"

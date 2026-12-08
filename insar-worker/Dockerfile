@@ -28,19 +28,23 @@ RUN micromamba install -y --name base --channel conda-forge \
     scipy \
     "numpy<2.0" \
     lxml \
-    pip \
     curl \
+    dem_stitcher \
+    sentineleof \
     && micromamba clean --all --yes
 
 ENV PATH="/opt/conda/bin:${PATH}" \
     ISCE_HOME=/opt/conda/lib/python3.11/site-packages/isce \
     ISCE_STACK=/opt/conda/share/isce2 \
-    ISCE_PYTHON=/opt/conda/bin/python3
+    ISCE_PYTHON=/opt/conda/bin/python3 \
+    PROJ_DATA=/opt/conda/share/proj \
+    PROJ_LIB=/opt/conda/share/proj \
+    GDAL_DATA=/opt/conda/share/gdal
 
 ENV PATH="${ISCE_HOME}/bin:${ISCE_HOME}/applications:${PATH}" \
     PYTHONPATH="${ISCE_HOME}:${ISCE_HOME}/applications:${ISCE_HOME}/components:${ISCE_HOME}/library:${ISCE_STACK}"
 
-RUN /opt/conda/bin/pip install --no-cache-dir dem-stitcher sentineleof
+RUN /opt/conda/bin/python3 -c "import numpy, isce, rasterio, dem_stitcher, eof; from contrib.Snaphu.Snaphu import Snaphu; from osgeo import osr; s = osr.SpatialReference(); assert s.ImportFromEPSG(4326) == 0; assert int(numpy.__version__.split('.')[0]) < 2, f'Unexpected numpy {numpy.__version__}'; print('Verified ISCE2 runtime with numpy', numpy.__version__)"
 
 WORKDIR /app
 COPY --from=rust-builder /build/target/release/insar-worker /app/insar-worker

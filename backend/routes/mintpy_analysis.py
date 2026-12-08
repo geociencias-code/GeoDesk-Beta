@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import List, Optional
 from fastapi import Depends
 from utils.jwt_auth import require_admin, TokenData
+from utils.local_insar_bridge import mark_main_busy
 import warnings
 
 from PIL.ImageOps import scale
@@ -1028,6 +1029,36 @@ def _get_excluded_ifgrams(work_dir: Path, igram_meta: list) -> list:
 
 
 def _run_mintpy_pipeline(
+    work_dir: Path,
+    zip_dir: Path,
+    ref_lat: float = None,
+    ref_lon: float = None,
+    crop_lat_min: float = None,
+    crop_lat_max: float = None,
+    crop_lon_min: float = None,
+    crop_lon_max: float = None,
+    has_triplets: bool = False,
+    min_coherence: float = 0.6,
+    era5_key: Optional[str] = None,
+) -> bool:
+    """Executes the complete MintPy SBAS time-series analysis pipeline."""
+    with mark_main_busy(f"mintpy:{work_dir.name}"):
+        return _run_mintpy_pipeline_impl(
+            work_dir=work_dir,
+            zip_dir=zip_dir,
+            ref_lat=ref_lat,
+            ref_lon=ref_lon,
+            crop_lat_min=crop_lat_min,
+            crop_lat_max=crop_lat_max,
+            crop_lon_min=crop_lon_min,
+            crop_lon_max=crop_lon_max,
+            has_triplets=has_triplets,
+            min_coherence=min_coherence,
+            era5_key=era5_key,
+        )
+
+
+def _run_mintpy_pipeline_impl(
     work_dir: Path,
     zip_dir: Path,
     ref_lat: float = None,

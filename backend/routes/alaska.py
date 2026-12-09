@@ -211,14 +211,23 @@ def _get_prop(scene: Any, *keys: str) -> Optional[Any]:
 def get_granule_name(scene: Any) -> Optional[str]:
     return _get_prop(scene, "granuleName", "sceneName", "fileID", "productName", "fileName")
 
+def _is_sentinel1_platform(p: str) -> bool:
+    u = p.strip().upper().replace("-", "").replace(" ", "")
+    return u.startswith("S1") or u.startswith("SENTINEL1")
+
+
 def get_platform(scene: Any) -> Optional[str]:
     plat = _get_prop(scene, "platform", "PLATFORM")
-    if not plat:
-        g = (get_granule_name(scene) or "").upper()
-        if g.startswith("S1A"): return "S1A"
-        if g.startswith("S1B"): return "S1B"
-        return None
-    return str(plat).upper()
+    if plat:
+        norm = str(plat).strip().upper().replace("-", "").replace(" ", "")
+        for sat in ("S1A", "S1B", "S1C", "S1D"):
+            if sat in norm or f"SENTINEL1{sat[-1]}" in norm:
+                return sat
+    g = (get_granule_name(scene) or "").upper()
+    for sat in ("S1A", "S1B", "S1C", "S1D"):
+        if g.startswith(sat):
+            return sat
+    return str(plat).upper() if plat else None
 
 def acquire_date(scene: Any) -> Optional[datetime]:
     candidates = ("startTime", "sceneDate", "sensingStart", "beginPosition", "acquisitionDate")
@@ -529,7 +538,8 @@ def api_submit_from_granules(
             if body.same_platform:
                 p1, p2 = get_platform(r1), get_platform(r2)
                 if p1 and p2 and p1 != p2:
-                    continue
+                    if not (_is_sentinel1_platform(p1) and _is_sentinel1_platform(p2)):
+                        continue
             pairs.append((g1, g2))
 
     try:

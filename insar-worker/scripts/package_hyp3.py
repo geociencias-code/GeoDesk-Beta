@@ -30,10 +30,10 @@ from scipy.ndimage import uniform_filter
 SENTINEL1_WAVELENGTH_M = 0.055465763  # C-band (~5.405 GHz)
 
 _HYP3_GAMMA_RE = re.compile(
-    r"^S1[ABC]{2}(_\d{8}T\d{6}){2}_(VV|HH)[PRO]\d{3}_INT\d{2}_G_[uw][ec][123F]_[0-9A-F]{4}$"
+    r"^S1[ABCD]{2}(_\d{8}T\d{6}){2}_(VV|HH)[PRO]\d{3}_INT\d{2}_G_[uw][ec][123F]_[0-9A-F]{4}$"
 )
 _GRANULE_INFO_RE = re.compile(
-    r"^S1([ABC])_IW_SLC__1[SD]([VH])[HV]?_(\d{8}T\d{6})_(\d{8}T\d{6})_(\d{6})_"
+    r"^S1([ABCD])_IW_SLC__1[SD]([VH])[HV]?_(\d{8}T\d{6})_(\d{8}T\d{6})_(\d{6})_"
 )
 
 
@@ -53,7 +53,7 @@ def parse_granule_metadata(granule: str) -> Dict[str, Any]:
         }
 
     # Fallback genérico si el nombre tiene un formato ligeramente distinto
-    sat_m = re.search(r"S1([ABC])", granule)
+    sat_m = re.search(r"S1([ABCD])", granule)
     dt_m = re.findall(r"(\d{8}T\d{6})", granule)
     orb_m = re.search(r"_(\d{6})_", granule)
     if not dt_m:

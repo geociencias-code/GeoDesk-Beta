@@ -7,6 +7,8 @@ from utils.timeseries_parquet import VOLCANOES, list_available_years
 from utils.shared_storage import (
     get_track_frame_groups,
     get_shared_dir,
+    get_existing_pair_keys,
+    pair_key_from_granules,
     all_volcanoes_processed,
     is_year_complete,
     previous_year_zips_cleared,
@@ -139,8 +141,27 @@ def _enqueue_volcano_processing(self, prev_result: dict, volcanoes: list):
     frame = prev_result.get("frame")
     year  = prev_result.get("year")
 
-    if prev_result.get("skipped") or prev_result.get("all_downloaded") and not prev_result.get("job_ids"):
-        # No hubo descarga nueva — aun así lanzar procesamiento si hay ZIPs disponibles
+    if prev_result.get("skipped"):
+        logger.info(
+            "Orquestador: Ejecución duplicada omitida para track%d_frame%d/%d.",
+            track, frame, year,
+        )
+        return prev_result
+
+    got_new_zips = bool(
+        prev_result.get("downloaded_new", 0) > 0
+        or prev_result.get("local_completed", 0) > 0
+    )
+    if not got_new_zips and all_volcanoes_processed(track, frame, year):
+        logger.info(
+            "Orquestador: Sin nuevos ZIPs descargados y todos los volcanes de "
+            "track%d_frame%d/%d ya tienen Parquet. Omitiendo reproceso MintPy.",
+            track, frame, year,
+        )
+        return prev_result
+
+    if not got_new_zips:
+        # No hubo descarga nueva pero faltan Parquets — lanzar procesamiento si hay ZIPs disponibles
         logger.info(
             "Orquestador: Sin nuevos ZIPs descargados para track%d_frame%d/%d. "
             "Verificando si hay ZIPs en shared/ para procesar.",
@@ -184,18 +205,18 @@ def _enqueue_volcano_processing(self, prev_result: dict, volcanoes: list):
 @shared_task(name="tasks.orchestrator.monthly_cron_update")
 def monthly_cron_update():
     """Se ejecuta el primer día de cada mes.
-    Descarga SOLO las imágenes del mes que acaba de terminar para cada
-    grupo (track, frame). No re-descarga meses anteriores.
+    Verifica el año en curso (o el recién cerrado si es enero) hasta el mes
+    que acaba de terminar; `pipeline_submit_hyp3` filtra los ZIPs ya descargados
+    en shared/ para no perder pares puente entre meses consecutivos ni meses atrasados.
     """
     now = datetime.now(timezone.utc)
 
-    # Calcular el mes anterior
+    # Calcular el fin del mes anterior
     first_of_this_month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     last_month_end = first_of_this_month - timedelta(seconds=1)
-    last_month_start = last_month_end.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     year = last_month_end.year
 
-    start_iso = last_month_start.strftime("%Y-%m-%dT00:00:00Z")
+    start_iso = f"{year}-01-01T00:00:00Z"
     end_iso   = last_month_end.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     logger.info(
@@ -206,6 +227,36 @@ def monthly_cron_update():
     groups = get_track_frame_groups()
     for (track, frame) in groups:
         _launch_download_for_group(track, frame, year, start_iso, end_iso)
+
+
+def _find_missing_pairs_for_year(track: int, frame: int, year: int) -> list[tuple[str, str]]:
+    """Consulta ASF para detectar si existen pares nuevos en el año indicado
+    que aún no están descargados en shared/.
+    """
+    try:
+        from routes.solicitar_imagenes_automatico import search_scenes, build_pairs
+
+        start_iso = f"{year}-01-01T00:00:00Z"
+        end_iso   = f"{year}-12-31T23:59:59Z"
+        results = search_scenes(
+            start_iso, end_iso,
+            ruta=track, marco=frame,
+            direction="DESCENDING",
+        )
+        all_pairs = build_pairs(results, day_interval=12)
+        if not all_pairs:
+            return []
+        existing_keys = get_existing_pair_keys(track, frame, year)
+        return [
+            (g1, g2) for g1, g2 in all_pairs
+            if pair_key_from_granules(g1, g2) not in existing_keys
+        ]
+    except Exception as exc:
+        logger.warning(
+            "Orquestador: No se pudieron verificar pares faltantes para track%d_frame%d/%d: %s",
+            track, frame, year, exc,
+        )
+        return []
 
 
 # ---------------------------------------------------------------------------
@@ -221,6 +272,8 @@ def bootstrap_historical():
       o ZIPs del año N todavía presentes en shared/).
     - Si los ZIPs ya están en shared/ (p.ej. después de la migración), lanza
       directamente el procesamiento MintPy sin re-descargar.
+    - Para el año en curso, aunque ya exista un Parquet parcial, verifica si
+      hay pares nuevos en ASF que aún no estén en shared/ para ponerlo al día.
     """
     logger.info("Orquestador [bootstrap]: Verificando datos históricos faltantes...")
 
@@ -236,6 +289,32 @@ def bootstrap_historical():
         for year in historical_years:
             # --- Verificar si todos los volcanes del grupo ya tienen Parquet ---
             if all_volcanoes_processed(track, frame, year):
+                if year == current_year:
+                    if not previous_year_zips_cleared(track, frame, year):
+                        logger.info(
+                            "[%s] El año anterior (%d) aún tiene ZIPs en shared/. "
+                            "Esperando antes de actualizar %d.",
+                            group_label, year - 1, year,
+                        )
+                        break
+                    if _is_download_running(track, frame, year):
+                        logger.info(
+                            "[%s] Pipeline para %d ya activo. Omitiendo.",
+                            group_label, year,
+                        )
+                        break
+                    missing_pairs = _find_missing_pairs_for_year(track, frame, year)
+                    if missing_pairs:
+                        logger.info(
+                            "[%s/%d] Año en curso con %d pares nuevos en ASF "
+                            "(Parquet parcial existente). Lanzando actualización incremental.",
+                            group_label, year, len(missing_pairs),
+                        )
+                        _launch_download_for_group(
+                            track, frame, year,
+                            f"{year}-01-01T00:00:00Z", f"{year}-12-31T23:59:59Z",
+                        )
+                        break
                 logger.info(
                     "[%s] Año %d ya procesado para todos los volcanes. Continuando.",
                     group_label, year,

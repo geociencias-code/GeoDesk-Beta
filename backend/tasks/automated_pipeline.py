@@ -313,7 +313,7 @@ def pipeline_wait_and_download(self, prev_result: dict):
     if pending > 0 or local_pending > 0:
         if lock_task_id:
             _refresh_lock(track, frame, year, lock_task_id)
-        delay = 600 if (pending == 0 and local_pending > 0) else 3600
+        delay = 600 if (pending == 0 and local_pending > 0) else 900
         logger.info(
             "[%s] Trabajos pendientes (HyP3=%d, Local=%d). Reintentando en %d s.",
             group_label, pending, local_pending, delay,
@@ -332,12 +332,12 @@ def pipeline_wait_and_download(self, prev_result: dict):
     # Descargar al directorio compartido (los trabajos locales ya escribieron allí)
     shared_dir = get_shared_dir(track, frame, year)
     shared_dir.mkdir(parents=True, exist_ok=True)
+    downloaded = 0
 
     if completed_jobs:
         # Construir el conjunto de nombres ya presentes para no re-descargar
         existing_names = {f.name for f in shared_dir.glob("*.zip")}
 
-        downloaded = 0
         skipped = 0
         for job in completed_jobs:
             try:
@@ -361,6 +361,8 @@ def pipeline_wait_and_download(self, prev_result: dict):
     # sepa que no hay descarga en curso.
     _release_lock(track, frame, year)
     prev_result["shared_dir"] = str(shared_dir)
+    prev_result["downloaded_new"] = downloaded
+    prev_result["local_completed"] = local_completed
     return prev_result
 
 

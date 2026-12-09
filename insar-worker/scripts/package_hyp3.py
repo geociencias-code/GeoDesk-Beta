@@ -79,7 +79,7 @@ def build_product_name(
     """Construye un nombre de producto compatible con `shared_storage` y `mintpy.prep_hyp3`."""
     g1 = parse_granule_metadata(granule1)
     g2 = parse_granule_metadata(granule2)
-    days = min(999, abs((g2["start_dt"] - g1["start_dt"]).days))
+    days = min(999, round(abs((g2["start_dt"] - g1["start_dt"]).total_seconds()) / 86400.0))
     orb = orbit_char if orbit_char in ("P", "R", "O") else "O"
     hash4 = hashlib.sha256(f"{granule1}:{granule2}".encode("utf-8")).hexdigest()[:4].upper()
     name = (

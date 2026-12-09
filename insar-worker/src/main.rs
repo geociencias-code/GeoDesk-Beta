@@ -22,10 +22,13 @@ use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 fn truncate_error(err: &str, max_len: usize) -> String {
-    if err.len() <= max_len {
+    let char_count = err.chars().count();
+    if char_count <= max_len {
         err.to_string()
     } else {
-        format!("{}...", &err[..max_len])
+        let keep = max_len.saturating_sub(3);
+        let tail: String = err.chars().skip(char_count - keep).collect();
+        format!("...{}", tail)
     }
 }
 
@@ -293,4 +296,19 @@ async fn main() -> anyhow::Result<()> {
     let _ = redis.set_active_job(None).await;
     info!("insar-worker stopped cleanly");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::truncate_error;
+
+    #[test]
+    fn test_truncate_error_keeps_tail_and_utf8() {
+        assert_eq!(truncate_error("short", 10), "short");
+        let long = format!("{}TRACEBACK_END", "a".repeat(50));
+        let truncated = truncate_error(&long, 16);
+        assert!(truncated.starts_with("..."));
+        assert!(truncated.ends_with("TRACEBACK_END"));
+        assert_eq!(truncated.chars().count(), 16);
+    }
 }

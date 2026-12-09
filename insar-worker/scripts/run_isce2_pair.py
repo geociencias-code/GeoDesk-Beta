@@ -80,9 +80,10 @@ def download_orbits(slc1_path: Path, slc2_path: Path, orbit_dir: Path) -> str:
     return "P" if poeorb else "R"
 
 
-def prepare_dem(bbox: List[float], dem_dir: Path, work_dir: Path) -> Path:
+def prepare_dem(bbox: List[float], dem_dir: Path, work_dir: Path) -> Tuple[Path, Path]:
     """Descarga y ensambla Copernicus GLO-30 con `dem-stitcher`, generando el
     archivo `.dem.wgs84` + `.xml` + `.vrt` requerido por ISCE2 `topsApp.py`.
+    Retorna `(dem_wgs84, cached_tif)`.
     """
     from dem_stitcher import stitch_dem
     import rasterio
@@ -140,7 +141,7 @@ def prepare_dem(bbox: List[float], dem_dir: Path, work_dir: Path) -> Path:
     if not (work_dir / "dem.wgs84.xml").exists():
         raise RuntimeError(f"No se generó {work_dir / 'dem.wgs84.xml'} para ISCE2")
 
-    return dem_wgs84
+    return dem_wgs84, cached_tif
 
 
 def detect_swaths_for_bbox(slc_zip: Path, bbox: List[float]) -> List[int]:
@@ -235,7 +236,7 @@ def write_topsapp_xmls(
     <property name="geocode bounding box">{roi}</property>
     <property name="geocode dem filename">{dem_wgs84}</property>
     <property name="demFilename">{dem_wgs84}</property>
-    <property name="geocode list">['merged/phsig.cor', 'merged/filt_topophase.unw', 'merged/los.rdr', 'merged/z.rdr']</property>
+    <property name="geocode list">['merged/phsig.cor', 'merged/filt_topophase.unw', 'merged/los.rdr']</property>
     <component name="reference">
       <catalog>reference.xml</catalog>
     </component>
@@ -319,6 +320,22 @@ def locate_merged_file(merged_dir: Path, stem: str) -> Path:
     raise FileNotFoundError(f"No se encontró producto geocodificado ISCE2 para '{stem}' en {merged_dir}")
 
 
+def locate_dem_file(merged_dir: Path, cached_tif: Path, dem_wgs84: Path) -> Path:
+    """Resuelve el archivo DEM geocodificado para el empaquetado HyP3."""
+    candidates = [
+        merged_dir / "z.rdr.geo.vrt",
+        merged_dir / "dem.crop.vrt",
+        cached_tif,
+        dem_wgs84,
+    ]
+    for c in candidates:
+        if c.exists():
+            return c
+    raise FileNotFoundError(
+        f"No se encontró ningún DEM válido en {merged_dir}, {cached_tif} ni {dem_wgs84}"
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run ISCE2 topsApp.py and package HyP3 ZIP")
     parser.add_argument("--slc1", required=True, type=Path)
@@ -342,7 +359,7 @@ def main() -> int:
     orbit_char = download_orbits(args.slc1, args.slc2, args.orbit_dir)
 
     emit_stage("dem", 40)
-    dem_wgs84 = prepare_dem(bbox, args.dem_dir, args.work_dir)
+    dem_wgs84, cached_dem_tif = prepare_dem(bbox, args.dem_dir, args.work_dir)
 
     emit_stage("swath_detect", 45)
     swaths1 = detect_swaths_for_bbox(args.slc1, bbox)
@@ -383,7 +400,7 @@ def main() -> int:
     unw_geo = locate_merged_file(merged_dir, "filt_topophase.unw")
     cor_geo = locate_merged_file(merged_dir, "phsig.cor")
     los_geo = locate_merged_file(merged_dir, "los.rdr")
-    dem_geo = locate_merged_file(merged_dir, "z.rdr")
+    dem_geo = locate_dem_file(merged_dir, cached_dem_tif, dem_wgs84)
 
     isce_meta = extract_isce2_metadata(args.work_dir)
     out_zip = package_isce2_to_hyp3_zip(

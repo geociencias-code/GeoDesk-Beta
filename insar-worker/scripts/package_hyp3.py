@@ -402,7 +402,7 @@ def package_isce2_to_hyp3_zip(
     water_mask = np.where(valid_mask, 1, 0).astype(np.uint8)
 
     # Coordenadas del punto de referencia para el .txt
-    ref_x_utm, ref_y_utm = dst_transform @ (ref_px + 0.5, ref_py + 0.5)
+    ref_x_utm, ref_y_utm = rasterio.transform.xy(dst_transform, ref_py, ref_px, offset="center")
     to_wgs84 = pyproj.Transformer.from_crs(f"EPSG:{dst_epsg}", "EPSG:4326", always_xy=True)
     ref_lon, ref_lat = to_wgs84.transform(ref_x_utm, ref_y_utm)
 

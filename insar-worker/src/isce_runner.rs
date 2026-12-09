@@ -115,11 +115,15 @@ pub async fn run_isce2_job(
         let mut lines = BufReader::new(stderr).lines();
         let mut tail: Vec<String> = Vec::new();
         while let Ok(Some(line)) = lines.next_line().await {
-            warn!("[ISCE2 stderr {}] {}", job_id_err, line);
+            let clean = line.rsplit('\r').next().unwrap_or(&line).trim().to_string();
+            if clean.is_empty() {
+                continue;
+            }
+            warn!("[ISCE2 stderr {}] {}", job_id_err, clean);
             if tail.len() >= 40 {
                 tail.remove(0);
             }
-            tail.push(line);
+            tail.push(clean);
         }
         tail
     });

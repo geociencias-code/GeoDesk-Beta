@@ -121,18 +121,20 @@ def get_granule_name(scene: Any) -> Optional[str]:
 
 def get_platform(scene: Any) -> Optional[str]:
     plat = _get_prop(scene, "platform", "PLATFORM")
-    if not plat:
-        g = get_granule_name(scene) or ""
-        if g.startswith("S1A"):
-            return "S1A"
-        if g.startswith("S1B"):
-            return "S1B"
-        return None
-    plat = str(plat).upper()
-    if "S1A" in plat:
-        return "S1A"
-    if "S1B" in plat:
-        return "S1B"
+    if plat:
+        norm = str(plat).strip().upper().replace("-", "").replace(" ", "")
+        for sat in ("S1A", "S1B", "S1C", "S1D"):
+            if sat in norm or f"SENTINEL1{sat[-1]}" in norm:
+                return sat
+    g = (get_granule_name(scene) or "").upper()
+    for sat in ("S1A", "S1B", "S1C", "S1D"):
+        if g.startswith(sat):
+            return sat
+    if plat:
+        norm = str(plat).strip().upper().replace("-", "").replace(" ", "")
+        if norm.startswith("SENTINEL1") or norm.startswith("S1"):
+            return "S1"
+        return norm
     return None
 
 
@@ -212,7 +214,9 @@ def build_pairs(results: Iterable[Any], day_interval: int) -> List[Tuple[str, st
             plat1 = get_platform(r1)
             plat2 = get_platform(r2)
             if plat1 and plat2 and plat1 != plat2:
-                continue
+                # Permitir interferometría cruzada Sentinel-1 (ej. S1A + S1D o S1C + S1D)
+                if not (plat1.startswith("S1") and plat2.startswith("S1")):
+                    continue
             pairs.append((g1, g2))
 
     return pairs

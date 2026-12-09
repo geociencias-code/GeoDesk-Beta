@@ -12,7 +12,7 @@ use tracing::{info, warn};
 fn pair_key_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"S1[ABC]+_(\d{8}T\d{6})_(\d{8}T\d{6})_")
+        Regex::new(r"S1[ABCD]+_(\d{8}T\d{6})_(\d{8}T\d{6})_")
             .expect("valid pair key regex")
     })
 }
@@ -173,7 +173,7 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn test_extract_pair_key_s1a_s1b_s1c() {
+    fn test_extract_pair_key_s1a_s1b_s1c_s1d() {
         assert_eq!(
             extract_pair_key("S1AA_20260108T114631_20260201T114630_VVP024_INT80_G_ueF_043C.zip"),
             Some("20260108T114631_20260201T114630".to_string())
@@ -181,6 +181,14 @@ mod tests {
         assert_eq!(
             extract_pair_key("S1AC_20260301T114631_20260313T114630_VVP012_INT80_G_ueF_ABCD.zip"),
             Some("20260301T114631_20260313T114630".to_string())
+        );
+        assert_eq!(
+            extract_pair_key("S1DD_20260819T114548_20260831T114549_VVP012_INT80_G_ueF_9ABC.zip"),
+            Some("20260819T114548_20260831T114549".to_string())
+        );
+        assert_eq!(
+            extract_pair_key("S1AD_20260508T114628_20260819T114548_VVP103_INT80_G_ueF_1234.zip"),
+            Some("20260508T114628_20260819T114548".to_string())
         );
         assert_eq!(extract_pair_key("unrelated.zip"), None);
     }

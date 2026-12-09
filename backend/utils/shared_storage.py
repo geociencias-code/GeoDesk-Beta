@@ -29,7 +29,7 @@ SHARED_DOWNLOAD_BASE = Path("/app/alaska_descargas/shared")
 # Regex para extraer la clave de par de un nombre de archivo HyP3.
 # Ejemplo: S1AA_20240903T114646_20240915T114646_VVP012_INT80_G_ueF_4836.zip
 #                 date1               date2
-_PAIR_KEY_RE = re.compile(r"S1[ABC]+_(\d{8}T\d{6})_(\d{8}T\d{6})_")
+_PAIR_KEY_RE = re.compile(r"S1[ABCD]+_(\d{8}T\d{6})_(\d{8}T\d{6})_")
 
 
 # ---------------------------------------------------------------------------

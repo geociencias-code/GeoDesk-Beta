@@ -36,7 +36,7 @@ from pathlib import Path
 
 # Regex para extraer pair_key y year del nombre de archivo HyP3
 # Ejemplo: S1AA_20240903T114646_20240915T114646_VVP012_INT80_G_ueF_4836.zip
-_PAIR_KEY_RE = re.compile(r"S1[AB]+_(\d{8}T\d{6})_(\d{8}T\d{6})_")
+_PAIR_KEY_RE = re.compile(r"S1[ABCD]+_(\d{8}T\d{6})_(\d{8}T\d{6})_")
 _YEAR_RE = re.compile(r"(\d{4})\d{4}T")
 
 # Track y frame predeterminados para El Salvador (todos los volcanes actuales)

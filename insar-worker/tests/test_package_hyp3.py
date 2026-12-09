@@ -22,9 +22,9 @@ from package_hyp3 import (
 from run_isce2_pair import extract_isce2_metadata, locate_dem_file
 
 MINTPY_GAMMA_RE = re.compile(
-    r"^S1[ABC]{2}(_\d{8}T\d{6}){2}_(VV|HH)[PRO]\d{3}_INT\d{2}_G_[uw][ec][123F]_[0-9A-F]{4}$"
+    r"^S1[ABCD]{2}(_\d{8}T\d{6}){2}_(VV|HH)[PRO]\d{3}_INT\d{2}_G_[uw][ec][123F]_[0-9A-F]{4}$"
 )
-SHARED_PAIR_RE = re.compile(r"S1[ABC]+_(\d{8}T\d{6})_(\d{8}T\d{6})_")
+SHARED_PAIR_RE = re.compile(r"S1[ABCD]+_(\d{8}T\d{6})_(\d{8}T\d{6})_")
 
 
 class TestPackageHyp3(unittest.TestCase):
@@ -234,6 +234,21 @@ class TestPackageHyp3(unittest.TestCase):
             meta = extract_isce2_metadata(work_dir)
             self.assertIn("baseline", meta)
             self.assertAlmostEqual(meta["baseline"], -200.24, places=6)
+
+    def test_build_product_name_supports_s1d_and_cross_platform_s1ad(self):
+        s1a = "S1A_IW_SLC__1SDV_20260508T114628_20260508T114652_064425_081D1A_DFF7"
+        s1d1 = "S1D_IW_SLC__1SDV_20260819T114548_20260819T114611_004194_007AF7_8C5D"
+        s1d2 = "S1D_IW_SLC__1SDV_20260831T114549_20260831T114612_004369_008126_66E1"
+
+        cross_name = build_product_name(s1a, s1d1)
+        self.assertTrue(cross_name.startswith("S1AD_20260508T114628_20260819T114548_VVP103_"))
+        self.assertRegex(cross_name, MINTPY_GAMMA_RE)
+        self.assertRegex(f"{cross_name}.zip", SHARED_PAIR_RE)
+
+        s1dd_name = build_product_name(s1d1, s1d2)
+        self.assertTrue(s1dd_name.startswith("S1DD_20260819T114548_20260831T114549_VVP012_"))
+        self.assertRegex(s1dd_name, MINTPY_GAMMA_RE)
+        self.assertRegex(f"{s1dd_name}.zip", SHARED_PAIR_RE)
 
 
 if __name__ == "__main__":

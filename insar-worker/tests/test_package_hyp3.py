@@ -19,6 +19,7 @@ from package_hyp3 import (
     build_product_name,
     package_isce2_to_hyp3_zip,
 )
+from run_isce2_pair import extract_isce2_metadata, locate_dem_file
 
 MINTPY_GAMMA_RE = re.compile(
     r"^S1[ABC]{2}(_\d{8}T\d{6}){2}_(VV|HH)[PRO]\d{3}_INT\d{2}_G_[uw][ec][123F]_[0-9A-F]{4}$"
@@ -189,6 +190,50 @@ class TestPackageHyp3(unittest.TestCase):
                 self.assertTrue(np.allclose(l[mask], expected_los, atol=1e-6))
                 expected_vert = expected_los / np.sin(t[mask])
                 self.assertTrue(np.allclose(v[mask], expected_vert, atol=1e-6))
+
+    def test_build_product_name_rounds_subday_12_day_repeat(self):
+        name = build_product_name(
+            "S1A_IW_SLC__1SDV_20260201T114630_20260201T114657_063022_07E8FE_1234",
+            "S1A_IW_SLC__1SDV_20260213T114629_20260213T114656_063197_07EEFE_5678",
+        )
+        self.assertIn("_VVP012_", name)
+
+    def test_locate_dem_file_prefers_cached_tif_over_dem_crop_vrt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            merged_dir = root / "merged"
+            merged_dir.mkdir()
+            vrt = merged_dir / "dem.crop.vrt"
+            vrt.write_text("<VRTDataset/>", encoding="utf-8")
+            cached_tif = root / "glo30.tif"
+            cached_tif.write_bytes(b"tif")
+            dem_wgs84 = root / "demLat.dem.wgs84"
+            dem_wgs84.write_bytes(b"wgs84")
+
+            resolved = locate_dem_file(merged_dir, cached_tif, dem_wgs84)
+            self.assertEqual(resolved, cached_tif)
+
+    def test_extract_isce2_metadata_averages_topsapp_bperp_substrings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work_dir = Path(tmp)
+            tops_proc = work_dir / "topsProc.xml"
+            tops_proc.write_text(
+                """<topsProc>
+  <component name="baseline">
+    <property name="IW-1 Bperp at midrange for first common burst">
+      <value>-200.14</value>
+    </property>
+    <property name="IW-2 Bperp at midrange for last common burst">
+      <value>-200.34</value>
+    </property>
+  </component>
+</topsProc>
+""",
+                encoding="utf-8",
+            )
+            meta = extract_isce2_metadata(work_dir)
+            self.assertIn("baseline", meta)
+            self.assertAlmostEqual(meta["baseline"], -200.24, places=6)
 
 
 if __name__ == "__main__":

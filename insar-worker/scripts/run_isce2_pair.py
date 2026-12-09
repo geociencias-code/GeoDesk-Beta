@@ -273,9 +273,25 @@ def extract_isce2_metadata(work_dir: Path) -> Dict[str, Any]:
     if proc_xml.exists():
         try:
             root = ET.parse(proc_xml).getroot()
-            bperp = _find_float(root, ["baseline_perp", "bperp", "perpendicular_baseline"])
-            if bperp is not None:
-                meta["baseline"] = bperp
+            bperps: List[float] = []
+            for el in root.iter():
+                tag_l = el.tag.lower()
+                name_l = el.attrib.get("name", "").lower()
+                if (
+                    "bperp" in tag_l
+                    or "bperp" in name_l
+                    or "perpendicular_baseline" in tag_l
+                    or "perpendicular_baseline" in name_l
+                ):
+                    val_el = el.find("value")
+                    txt = val_el.text if val_el is not None and val_el.text else el.text
+                    if txt:
+                        try:
+                            bperps.append(float(txt.strip()))
+                        except ValueError:
+                            pass
+            if bperps:
+                meta["baseline"] = sum(bperps) / len(bperps)
         except Exception:
             pass
 
@@ -323,9 +339,9 @@ def locate_merged_file(merged_dir: Path, stem: str) -> Path:
 def locate_dem_file(merged_dir: Path, cached_tif: Path, dem_wgs84: Path) -> Path:
     """Resuelve el archivo DEM geocodificado para el empaquetado HyP3."""
     candidates = [
+        cached_tif,
         merged_dir / "z.rdr.geo.vrt",
         merged_dir / "dem.crop.vrt",
-        cached_tif,
         dem_wgs84,
     ]
     for c in candidates:

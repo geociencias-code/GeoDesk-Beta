@@ -29,6 +29,7 @@ import hyp3_sdk as sdk
 logger = logging.getLogger(__name__)
 
 _LOCK_TTL_SECONDS = 6 * 3600  # 6 horas (renovable) para evitar bloqueos perpetuos
+_VOLCANO_LOCK_TTL_SECONDS = 2 * 3600  # 2 horas por ejecución MintPy de volcán
 MIN_COHERENCE = 0.5
 WORK_BASE = Path("/tmp/mintpy_auto")
 
@@ -94,6 +95,54 @@ def is_download_lock_active(track: int, frame: int, year: int) -> bool:
     except Exception as e:
         logger.error("Error consultando lock en Redis: %s", e)
         return False
+
+
+def _volcano_lock_key(volcano: str, year: int) -> str:
+    return f"mintpy_lock:{volcano}:{year}"
+
+
+def is_volcano_mintpy_locked(volcano: str, year: int) -> bool:
+    """Retorna True si ya existe una ejecución MintPy en curso para ese volcán/año."""
+    try:
+        r = _get_redis()
+        return r.exists(_volcano_lock_key(volcano, year)) > 0
+    except Exception as e:
+        logger.error("Error consultando lock MintPy de %s/%s: %s", volcano, year, e)
+        return False
+
+
+def _acquire_volcano_lock(volcano: str, year: int, task_id: str) -> bool:
+    try:
+        r = _get_redis()
+        return (
+            r.set(
+                _volcano_lock_key(volcano, year),
+                task_id,
+                ex=_VOLCANO_LOCK_TTL_SECONDS,
+                nx=True,
+            )
+            is True
+        )
+    except Exception as e:
+        logger.warning(
+            "No se pudo adquirir lock MintPy para %s-%d (continuando): %s",
+            volcano,
+            year,
+            e,
+        )
+        return True
+
+
+def _release_volcano_lock(
+    volcano: str, year: int, task_id: Optional[str] = None
+) -> None:
+    try:
+        r = _get_redis()
+        key = _volcano_lock_key(volcano, year)
+        if task_id is None or r.get(key) == task_id:
+            r.delete(key)
+    except Exception as e:
+        logger.error("Error liberando lock MintPy %s-%d: %s", volcano, year, e)
 
 
 # ---------------------------------------------------------------------------
@@ -394,6 +443,14 @@ def pipeline_run_mintpy(self, prev_result: dict, volcano: str):
     if not config:
         raise ValueError(f"Volcán no encontrado en VOLCANOES: {volcano}")
 
+    v_task_id = getattr(self.request, "id", None) or "unknown"
+    if not _acquire_volcano_lock(volcano, year, v_task_id):
+        logger.warning(
+            "[%s] Ya hay una ejecución MintPy activa para este volcán/año. Omitiendo duplicado.",
+            group_label,
+        )
+        return {**prev_result, "volcano": volcano, "work_dir": None, "skipped": True}
+
     bbox = config["bbox"]
     lat_min = min(bbox[0], bbox[2])
     lat_max = max(bbox[0], bbox[2])
@@ -405,51 +462,54 @@ def pipeline_run_mintpy(self, prev_result: dict, volcano: str):
     products_dir = work_dir / "hyp3_products"
     products_dir.mkdir(parents=True, exist_ok=True)
 
-    # Extraer los ZIPs de shared/ hacia work_dir/hyp3_products y ejecutar MintPy
-    # bajo marca main_busy para impedir que insar-worker compita por la RAM.
-    with mark_main_busy(f"pipeline_mintpy:{volcano}_{year}"):
-        zips = list(shared_dir.glob("*.zip"))
-        logger.info(
-            "[%s] Verificando extracción de %d ZIPs en %s...",
-            group_label, len(zips), products_dir,
-        )
-        for zpath in zips:
-            try:
-                with zipfile.ZipFile(zpath, "r") as zf:
-                    # Comprobar si la carpeta ya está descomprimida
-                    top_folders = {p.split('/')[0] for p in zf.namelist() if '/' in p}
-                    already_extracted = any((products_dir / tf).exists() for tf in top_folders)
-                    if not already_extracted:
-                        zf.extractall(products_dir)
-            except Exception as ze:
-                logger.warning("[%s] Error extrayendo %s: %s", group_label, zpath.name, ze)
-
-        logger.info(
-            "[%s] Iniciando MintPy. Productos desde: %s. "
-            "Recorte: lat=[%.4f,%.4f] lon=[%.4f,%.4f]",
-            group_label, products_dir, lat_min, lat_max, lon_min, lon_max,
-        )
-
-        try:
-            era5_key = os.getenv("ERA5_KEY")
-            _run_mintpy_pipeline(
-                work_dir=work_dir,
-                zip_dir=products_dir,   # <-- usa los productos extraídos
-                ref_lat=None,
-                ref_lon=None,
-                crop_lat_min=lat_min,
-                crop_lat_max=lat_max,
-                crop_lon_min=lon_min,
-                crop_lon_max=lon_max,
-                has_triplets=True,
-                min_coherence=MIN_COHERENCE,
-                era5_key=era5_key,
+    try:
+        # Extraer los ZIPs de shared/ hacia work_dir/hyp3_products y ejecutar MintPy
+        # bajo marca main_busy para impedir que insar-worker compita por la RAM.
+        with mark_main_busy(f"pipeline_mintpy:{volcano}_{year}"):
+            zips = list(shared_dir.glob("*.zip"))
+            logger.info(
+                "[%s] Verificando extracción de %d ZIPs en %s...",
+                group_label, len(zips), products_dir,
             )
-            logger.info("[%s] MintPy completado.", group_label)
-            return {**prev_result, "volcano": volcano, "work_dir": str(work_dir)}
-        except Exception as e:
-            logger.error("[%s] Falló MintPy: %s", group_label, e)
-            raise
+            for zpath in zips:
+                try:
+                    with zipfile.ZipFile(zpath, "r") as zf:
+                        # Comprobar si la carpeta ya está descomprimida
+                        top_folders = {p.split('/')[0] for p in zf.namelist() if '/' in p}
+                        already_extracted = any((products_dir / tf).exists() for tf in top_folders)
+                        if not already_extracted:
+                            zf.extractall(products_dir)
+                except Exception as ze:
+                    logger.warning("[%s] Error extrayendo %s: %s", group_label, zpath.name, ze)
+
+            logger.info(
+                "[%s] Iniciando MintPy. Productos desde: %s. "
+                "Recorte: lat=[%.4f,%.4f] lon=[%.4f,%.4f]",
+                group_label, products_dir, lat_min, lat_max, lon_min, lon_max,
+            )
+
+            try:
+                era5_key = os.getenv("ERA5_KEY")
+                _run_mintpy_pipeline(
+                    work_dir=work_dir,
+                    zip_dir=products_dir,   # <-- usa los productos extraídos
+                    ref_lat=None,
+                    ref_lon=None,
+                    crop_lat_min=lat_min,
+                    crop_lat_max=lat_max,
+                    crop_lon_min=lon_min,
+                    crop_lon_max=lon_max,
+                    has_triplets=True,
+                    min_coherence=MIN_COHERENCE,
+                    era5_key=era5_key,
+                )
+                logger.info("[%s] MintPy completado.", group_label)
+                return {**prev_result, "volcano": volcano, "work_dir": str(work_dir)}
+            except Exception as e:
+                logger.error("[%s] Falló MintPy: %s", group_label, e)
+                raise
+    finally:
+        _release_volcano_lock(volcano, year, v_task_id)
 
 
 # ---------------------------------------------------------------------------

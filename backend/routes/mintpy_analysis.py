@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import List, Optional
 from fastapi import Depends
 from utils.jwt_auth import require_admin, TokenData
+from utils.era5_sync import patched_pyaps_ecmwf_download
 from utils.local_insar_bridge import mark_main_busy
 import warnings
 
@@ -1260,8 +1261,18 @@ def _run_mintpy_pipeline_impl(
                             if hasattr(tsa, "_template"):
                                 tsa._template["mintpy.unwrapError.method"] = "no"
 
+        tsa.run(steps=["invert_network"])
         try:
-            tsa.run(steps=["invert_network", "correct_troposphere"])
+            with patched_pyaps_ecmwf_download(label=work_dir.name) as era5_state:
+                tsa.run(steps=["correct_troposphere"])
+            if era5_state.get("error") is not None:
+                for partial_file in (
+                    work_dir / "inputs" / "ERA5.h5",
+                    work_dir / "timeseries_ERA5.h5",
+                ):
+                    if partial_file.exists():
+                        partial_file.unlink(missing_ok=True)
+                raise era5_state["error"]
         except Exception as tropo_err:
             timeseries_h5 = work_dir / "timeseries.h5"
             if timeseries_h5.exists():

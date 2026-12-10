@@ -175,6 +175,41 @@ def get_year_end_offset(volcano: str, year: int) -> Optional[float]:
     return offset
 
 
+def get_parquet_latest_date(volcano: str, year: int) -> Optional[datetime]:
+    """Retorna la fecha máxima registrada en el archivo Parquet sin cargarlo completo."""
+    path = _parquet_path(volcano, year)
+    if not path.exists():
+        return None
+
+    max_val = None
+    try:
+        import pyarrow.parquet as pq
+
+        table = pq.read_table(path, columns=["date"])
+        if table.num_rows > 0:
+            vals = [v for v in table.column("date").to_pylist() if v is not None]
+            if vals:
+                max_val = max(vals)
+    except Exception:
+        try:
+            df = pd.read_parquet(path, columns=["date"])
+            if not df.empty and "date" in df.columns:
+                max_val = df["date"].max()
+        except Exception as exc:
+            logger.warning("[Parquet] Error leyendo fecha máxima de %s: %s", path.name, exc)
+            return None
+
+    if max_val is None:
+        return None
+    ts = pd.Timestamp(max_val)
+    if pd.isna(ts):
+        return None
+    dt = ts.to_pydatetime()
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 def concatenate_timeseries(
     volcano: str,
     years: list[int],

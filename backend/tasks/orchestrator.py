@@ -3,11 +3,12 @@ from datetime import datetime, timedelta, timezone
 from celery import shared_task, chain
 from celery.result import AsyncResult
 
-from utils.timeseries_parquet import VOLCANOES, list_available_years
+from utils.timeseries_parquet import VOLCANOES, list_available_years, get_parquet_latest_date
 from utils.shared_storage import (
     get_track_frame_groups,
     get_shared_dir,
     get_existing_pair_keys,
+    get_latest_zip_date,
     pair_key_from_granules,
     all_volcanoes_processed,
     is_year_complete,
@@ -22,6 +23,7 @@ from tasks.automated_pipeline import (
     _get_redis,
     _pipeline_lock_key,
     is_download_lock_active,
+    is_volcano_mintpy_locked,
 )
 
 logger = logging.getLogger(__name__)
@@ -315,6 +317,34 @@ def bootstrap_historical():
                             f"{year}-01-01T00:00:00Z", f"{year}-12-31T23:59:59Z",
                         )
                         break
+
+                    latest_zip_dt = get_latest_zip_date(track, frame, year)
+                    if latest_zip_dt is not None:
+                        latest_zip_day = latest_zip_dt.date()
+                        outdated = []
+                        for volcano in volcanoes:
+                            if is_volcano_mintpy_locked(volcano, year):
+                                logger.info(
+                                    "[%s/%d] %s ya tiene MintPy en ejecución. Omitiendo.",
+                                    group_label, year, volcano,
+                                )
+                                continue
+                            pq_dt = get_parquet_latest_date(volcano, year)
+                            if pq_dt is None or pq_dt.date() < latest_zip_day:
+                                outdated.append(volcano)
+                        if outdated:
+                            logger.info(
+                                "[%s/%d] ZIPs en shared/ llegan hasta %s; "
+                                "reprocesando %d volcanes desactualizados: %s",
+                                group_label,
+                                year,
+                                latest_zip_day.isoformat(),
+                                len(outdated),
+                                outdated,
+                            )
+                            for volcano in outdated:
+                                launch_process_only(volcano, year)
+                            break
                 logger.info(
                     "[%s] Año %d ya procesado para todos los volcanes. Continuando.",
                     group_label, year,

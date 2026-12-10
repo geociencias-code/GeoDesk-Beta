@@ -97,6 +97,27 @@ def get_existing_pair_keys(track: int, frame: int, year: int) -> set:
     return keys
 
 
+def get_latest_zip_date(track: int, frame: int, year: int) -> Optional[datetime]:
+    """Retorna la fecha UTC más reciente presente entre los ZIPs de shared/ para un grupo y año."""
+    shared_dir = get_shared_dir(track, frame, year)
+    if not shared_dir.exists():
+        return None
+
+    latest: Optional[datetime] = None
+    for zip_path in shared_dir.glob("*.zip"):
+        m = _PAIR_KEY_RE.search(zip_path.name)
+        if not m:
+            continue
+        for stamp in (m.group(1), m.group(2)):
+            try:
+                dt = datetime.strptime(stamp, "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc)
+            except ValueError:
+                continue
+            if latest is None or dt > latest:
+                latest = dt
+    return latest
+
+
 def pair_key_from_granules(granule1: str, granule2: str) -> Optional[str]:
     """Intenta construir la pair_key a partir de los nombres de granule de ASF.
 

@@ -14,7 +14,11 @@ from utils.local_insar_bridge import (
     is_local_insar_enabled,
     mark_main_busy,
 )
-from utils.timeseries_parquet import VOLCANOES, save_from_mintpy_timeseries_h5
+from utils.timeseries_parquet import (
+    VOLCANOES,
+    save_aux_layers_from_mintpy,
+    save_from_mintpy_timeseries_h5,
+)
 from utils.shared_storage import (
     get_shared_dir,
     get_existing_pair_keys,
@@ -559,6 +563,23 @@ def pipeline_finalize_and_cleanup(self, prev_result: dict):
             )
             logger.info("[%s] Parquet guardado en: %s", group_label, out_path)
             parquet_saved = True
+            try:
+                aux_path = save_aux_layers_from_mintpy(
+                    work_dir=Path(work_dir),
+                    volcano=volcano,
+                    lat_min=min(bbox[0], bbox[2]),
+                    lat_max=max(bbox[0], bbox[2]),
+                    lon_min=min(bbox[1], bbox[3]),
+                    lon_max=max(bbox[1], bbox[3]),
+                )
+                if aux_path:
+                    logger.info("[%s] Capas auxiliares Fase 2 guardadas en: %s", group_label, aux_path)
+            except Exception as aux_exc:
+                logger.warning(
+                    "[%s] No se pudieron guardar capas auxiliares Fase 2 (no crítico): %s",
+                    group_label,
+                    aux_exc,
+                )
         except Exception as e:
             logger.error("[%s] Error guardando Parquet: %s", group_label, e)
     else:

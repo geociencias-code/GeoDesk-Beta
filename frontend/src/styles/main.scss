@@ -1,18 +1,4 @@
 @use 'variables';
 @use 'mixins';
 @use 'base';
-
-// Components
-@use 'components/sidebar';
-@use 'components/topbar';
-@use 'components/table';
-
-// Pages
-@use 'pages/home';
-
-@use 'pages/alaska';
-@use 'components/layout';
-
-// Pages
-// @use 'pages/home';
-// @use 'pages/alaska';
+@use 'observatory';

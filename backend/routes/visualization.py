@@ -1,13 +1,23 @@
+import json
 import logging
 import os
 from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 import numpy as np
 import pandas as pd
 
+from utils.insar_analytics import (
+    build_comparison,
+    build_export_csv,
+    build_export_geojson,
+    build_grid,
+    build_overview,
+    build_timeseries,
+    build_transect,
+)
 from utils.timeseries_parquet import (
     VOLCANOES,
     concatenate_timeseries,
@@ -170,26 +180,220 @@ def get_available_timeseries():
     }
 
 
+def _validate_viz_params(
+    volcano: Optional[str] = None,
+    projection: str = "los",
+    min_coherence: float = 0.0,
+) -> None:
+    if volcano is not None and volcano not in VOLCANOES:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Volcán '{volcano}' no reconocido. Opciones: {list(VOLCANOES.keys())}",
+        )
+    if projection not in ("los", "vertical"):
+        raise HTTPException(
+            status_code=400,
+            detail="El parámetro 'projection' debe ser 'los' o 'vertical'.",
+        )
+    if not (0.0 <= min_coherence <= 0.95):
+        raise HTTPException(
+            status_code=400,
+            detail="El parámetro 'min_coherence' debe estar entre 0.0 y 0.95.",
+        )
+
+
+@router.get("/overview")
+def get_observatory_overview(
+    projection: str = Query("los", description="Proyección: 'los' o 'vertical'"),
+    min_coherence: float = Query(0.0, description="Umbral mínimo de coherencia (0.0–0.95)"),
+):
+    """Resumen nacional de los 5 volcanes monitoreados (Fase 1 + Fase 2)."""
+    _validate_viz_params(None, projection, min_coherence)
+    try:
+        return build_overview(projection=projection, min_coherence=min_coherence)
+    except Exception as exc:
+        logger.exception("[Viz] Error construyendo overview: %s", exc)
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@router.get("/volcanoes/{volcano}/grid")
+def get_volcano_grid(
+    volcano: str,
+    metric: str = Query("velocity", description="'velocity' (mm/año) o 'cumulative' (mm)"),
+    period: str = Query("all", description="'all' o año específico (ej. '2026')"),
+    projection: str = Query("los", description="'los' o 'vertical'"),
+    min_coherence: float = Query(0.0, description="Umbral de coherencia Fase 2 (0.0–0.95)"),
+):
+    """Retorna la malla espacial completa del volcán con DEM y coherencia para render en canvas."""
+    _validate_viz_params(volcano, projection, min_coherence)
+    try:
+        return build_grid(
+            volcano=volcano,
+            metric=metric,
+            period=period,
+            projection=projection,
+            min_coherence=min_coherence,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.get("/volcanoes/{volcano}/timeseries")
+def get_volcano_timeseries_decomposed(
+    volcano: str,
+    mode: str = Query("crater", description="crater | p95 | p05 | mean | pixel"),
+    lat: Optional[float] = Query(None),
+    lon: Optional[float] = Query(None),
+    radius_m: Optional[float] = Query(None, description="Radio espacial en metros"),
+    ref_lat: Optional[float] = Query(None, description="Latitud Punto B para modo diferencial A-B"),
+    ref_lon: Optional[float] = Query(None, description="Longitud Punto B para modo diferencial A-B"),
+    ref_radius_m: Optional[float] = Query(None),
+    period: str = Query("all"),
+    projection: str = Query("los"),
+    min_coherence: float = Query(0.0),
+):
+    """Serie temporal descompuesta (observado, P25–P75, tendencia, estacional, residuos ±2σ)."""
+    _validate_viz_params(volcano, projection, min_coherence)
+    try:
+        return build_timeseries(
+            volcano=volcano,
+            mode=mode,
+            lat=lat,
+            lon=lon,
+            radius_m=radius_m,
+            ref_lat=ref_lat,
+            ref_lon=ref_lon,
+            ref_radius_m=ref_radius_m,
+            period=period,
+            projection=projection,
+            min_coherence=min_coherence,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.get("/volcanoes/{volcano}/transect")
+def get_volcano_transect(
+    volcano: str,
+    orientation: str = Query("we", description="'we', 'ns' o 'custom'"),
+    start_lat: Optional[float] = Query(None),
+    start_lon: Optional[float] = Query(None),
+    end_lat: Optional[float] = Query(None),
+    end_lon: Optional[float] = Query(None),
+    period: str = Query("all"),
+    projection: str = Query("los"),
+    min_coherence: float = Query(0.0),
+):
+    """Perfil espacial de velocidad, acumulado y elevación DEM a lo largo de una transecta."""
+    _validate_viz_params(volcano, projection, min_coherence)
+    try:
+        return build_transect(
+            volcano=volcano,
+            orientation=orientation,
+            start_lat=start_lat,
+            start_lon=start_lon,
+            end_lat=end_lat,
+            end_lon=end_lon,
+            period=period,
+            projection=projection,
+            min_coherence=min_coherence,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.get("/compare")
+def get_volcano_comparison(
+    volcanoes: Optional[str] = Query(None, description="IDs separados por coma"),
+    mode: str = Query("crater", description="crater | p95 | p05 | mean"),
+    projection: str = Query("los"),
+    min_coherence: float = Query(0.0),
+):
+    """Comparativa multi-volcán sincronizada y métricas tabulares."""
+    _validate_viz_params(None, projection, min_coherence)
+    selected = [v.strip() for v in volcanoes.split(",") if v.strip()] if volcanoes else None
+    try:
+        return build_comparison(
+            volcanoes=selected,
+            mode=mode,
+            projection=projection,
+            min_coherence=min_coherence,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/volcanoes/{volcano}/export")
+def export_volcano_data(
+    volcano: str,
+    format: str = Query("csv", description="'csv' o 'geojson'"),
+    mode: str = Query("crater"),
+    lat: Optional[float] = Query(None),
+    lon: Optional[float] = Query(None),
+    radius_m: Optional[float] = Query(None),
+    ref_lat: Optional[float] = Query(None),
+    ref_lon: Optional[float] = Query(None),
+    ref_radius_m: Optional[float] = Query(None),
+    period: str = Query("all"),
+    projection: str = Query("los"),
+    min_coherence: float = Query(0.0),
+):
+    """Descarga científica en CSV (serie temporal) o GeoJSON (malla de velocidad y capas Fase 2)."""
+    _validate_viz_params(volcano, projection, min_coherence)
+    fmt = format.lower().strip()
+    if fmt not in ("csv", "geojson"):
+        raise HTTPException(status_code=400, detail="Formato inválido. Use 'csv' o 'geojson'.")
+    try:
+        if fmt == "csv":
+            filename, csv_content = build_export_csv(
+                volcano=volcano,
+                mode=mode,
+                lat=lat,
+                lon=lon,
+                radius_m=radius_m,
+                ref_lat=ref_lat,
+                ref_lon=ref_lon,
+                ref_radius_m=ref_radius_m,
+                period=period,
+                projection=projection,
+                min_coherence=min_coherence,
+            )
+            return Response(
+                content=csv_content,
+                media_type="text/csv; charset=utf-8",
+                headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            )
+        else:
+            filename, geojson = build_export_geojson(
+                volcano=volcano,
+                period=period,
+                projection=projection,
+                min_coherence=min_coherence,
+            )
+            return Response(
+                content=json.dumps(geojson, ensure_ascii=False),
+                media_type="application/geo+json; charset=utf-8",
+                headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
 @router.get("/timeseries/{volcano}")
 def get_timeseries(
     volcano: str,
     years: Optional[str] = Query(None, description="Años históricos separados por coma, ej: 2024,2025"),
-    include_current: bool = Query(True, description="Incluir el año actual del resultado en memoria"),
 ):
     """
-    Retorna la serie temporal de deformación concatenada para un volcán.
-
-    Combina los años históricos (Parquet) con el resultado del año en curso
-    (CSV en disco si está disponible) aplicando el offset matemático de
-    continuidad entre años.
-
-    Query params:
-      - years: lista de años históricos a incluir (ej: ?years=2024,2025)
-               Si se omite, se usan todos los años disponibles en Parquet.
-      - include_current: si incluir el resultado del año actual (default: true)
-
-    Returns:
-      JSON con lista de puntos: [{date, deformation, lat, lon, year}]
+    Endpoint legado compatible para serie temporal concatenada desde Parquet (sin CSV sintético).
     """
     if volcano not in VOLCANOES and volcano != "national":
         raise HTTPException(
@@ -197,7 +401,6 @@ def get_timeseries(
             detail=f"Volcán '{volcano}' no reconocido. Opciones: {list(VOLCANOES.keys())} + 'national'",
         )
 
-    # Resolver años
     if years:
         try:
             historical_years = [int(y.strip()) for y in years.split(",")]
@@ -206,48 +409,17 @@ def get_timeseries(
     else:
         historical_years = list_available_years(volcano)
 
-    if not historical_years and not include_current:
+    if not historical_years:
         raise HTTPException(
             status_code=404,
             detail=f"No hay datos históricos disponibles para '{volcano}'.",
         )
 
-    # Cargar resultado actual desde CSV si existe y se solicita
-    current_df: Optional[pd.DataFrame] = None
-    if include_current:
-        csv_path = RESULTS_DIR / "velocidad_deformacion.csv"
-        if csv_path.exists():
-            try:
-                raw = pd.read_csv(csv_path)
-                # El CSV de MintPy tiene velocidades, no serie temporal acumulada.
-                # Estimamos la acumulada como velocidad × tiempo desde inicio del año.
-                if "velocidad_mm_yr" in raw.columns and "lat" in raw.columns:
-                    import datetime
-                    current_year = datetime.date.today().year
-                    # Usar la velocidad promedio como representación del año actual
-                    current_df = raw[["lat", "lon", "velocidad_mm_yr"]].copy()
-                    current_df = current_df.rename(columns={"velocidad_mm_yr": "deformation"})
-                    current_df = current_df.replace([np.inf, -np.inf], np.nan).dropna()
-                    current_df["date"] = pd.Timestamp(f"{current_year}-06-15")  # Midpoint del año
-                    current_df["year"] = current_year
-                    current_df["volcano"] = volcano
-                    if current_df.empty:
-                        current_df = None
-            except Exception as exc:
-                logger.warning("[Viz] No se pudo cargar CSV actual: %s", exc)
-
-    # Concatenar con offset
     try:
-        if historical_years:
-            df = concatenate_timeseries(volcano, historical_years, current_df)
-        elif current_df is not None:
-            df = current_df
-        else:
-            raise HTTPException(status_code=404, detail="No hay datos disponibles.")
+        df = concatenate_timeseries(volcano, historical_years, None)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 
-    # Serializar a JSON (limitamos a 5000 puntos para no saturar el frontend)
     MAX_POINTS = 5000
     if len(df) > MAX_POINTS:
         step = max(1, len(df) // MAX_POINTS)
@@ -258,11 +430,11 @@ def get_timeseries(
     records = df[["date", "deformation", "lat", "lon", "year"]].to_dict(orient="records")
 
     return {
-        "ok":           True,
-        "volcano":      volcano,
-        "n_points":     len(records),
+        "ok": True,
+        "volcano": volcano,
+        "n_points": len(records),
         "historical_years": historical_years,
-        "records":      records,
+        "records": records,
     }
 
 
@@ -275,13 +447,17 @@ def get_volcanoes():
     for key, meta in VOLCANOES.items():
         years = list_available_years(key)
         result.append({
-            "id":           key,
-            "name":         meta["name"],
-            "lat":          meta["lat"],
-            "lon":          meta["lon"],
-            "bbox":         meta["bbox"],
-            "years_available": years,
-            "has_data":     len(years) > 0,
+            "id":                 key,
+            "name":               meta["name"],
+            "short_name":         meta.get("short_name", meta["name"]),
+            "lat":                meta["lat"],
+            "lon":                meta["lon"],
+            "bbox":               meta["bbox"],
+            "summit_elevation_m": meta.get("summit_elevation_m"),
+            "region":             meta.get("region"),
+            "volcano_type":       meta.get("volcano_type"),
+            "years_available":    years,
+            "has_data":           len(years) > 0,
         })
     return {"ok": True, "volcanoes": result}
 

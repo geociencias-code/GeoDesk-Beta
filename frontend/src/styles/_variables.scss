@@ -1,40 +1,63 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
-
 :root {
-  /* Typography */
-  --font-family: 'Inter', system-ui, -apple-system, sans-serif;
-  
-  /* Core Colors - Sleek Dark Theme */
-  --color-bg-main: #0b0d14;         /* Deep rich dark background */
-  --color-bg-card: #181b26;         /* Slightly lighter for cards/panels */
-  --color-bg-glass: rgba(24, 27, 38, 0.6); /* Glassmorphism background */
-  --color-bg-glass-hover: rgba(43, 48, 66, 0.8);
-  
-  --color-bg-soft: rgba(255, 255, 255, 0.08); /* Hover states, soft inputs */
-  
-  /* Text Colors */
-  --color-text-main: #f8fafc;       /* Crisp white/gray */
-  --color-text-muted: #94a3b8;      /* Dimmer gray for secondary text */
-  --color-text-inverse: #020617;    /* For text on primary buttons */
-  
-  /* Accent Colors */
-  --color-primary: #00e5ff;         /* Vibrant Cyan/Teal */
-  --color-primary-hover: #00c2d9;
-  --color-primary-soft: rgba(0, 229, 255, 0.12); /* For active backgrounds */
-  --color-primary-glow: rgba(0, 229, 255, 0.25);
-  
-  --color-secondary: #8b5cf6;       /* Vibrant Purple */
-  
-  /* Effects */
-  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
-  --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.4), 0 2px 4px -1px rgba(0, 0, 0, 0.2);
-  --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.5), 0 4px 6px -2px rgba(0, 0, 0, 0.3);
-  --shadow-glow: 0 0 15px var(--color-primary-glow);
-  
-  /* Borders & Radius */
-  --radius-sm: 6px;
-  --radius-md: 10px;
+  /* Tipografía */
+  --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Superficies Monitoreo SV */
+  --bg-void: #000000;
+  --bg-canvas: #09090b;
+  --bg-surface: #111114;
+  --bg-card: #18181b;
+  --bg-card-hover: #202025;
+  --bg-glass: rgba(0, 0, 0, 0.82);
+  --bg-pill: rgba(255, 255, 255, 0.06);
+  --bg-pill-hover: rgba(255, 255, 255, 0.11);
+
+  /* Bordes */
+  --border-subtle: rgba(255, 255, 255, 0.10);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --border-accent: rgba(239, 68, 68, 0.42);
+
+  /* Texto (AA contrast >= 4.5:1 sobre #09090b / #18181b) */
+  --text-primary: #fafafa;
+  --text-secondary: #d4d4d8;
+  --text-muted: #a1a1aa;
+  --text-faint: #71717a;
+
+  /* Acento de marca Monitoreo SV */
+  --accent-red: #ef4444;
+  --accent-red-bright: #ff3b3b;
+  --accent-red-hover: #dc2626;
+  --accent-red-soft: rgba(239, 68, 68, 0.14);
+  --accent-red-text: #f87171;
+
+  /* Estados descriptivos geodésicos (nunca usar solo color: acompañar con ▲/▼/●) */
+  --status-stable-bg: rgba(16, 185, 129, 0.12);
+  --status-stable-border: rgba(16, 185, 129, 0.35);
+  --status-stable-text: #34d399;
+
+  --status-sustained-bg: rgba(245, 158, 11, 0.14);
+  --status-sustained-border: rgba(245, 158, 11, 0.38);
+  --status-sustained-text: #fbbf24;
+
+  --status-accel-bg: rgba(239, 68, 68, 0.16);
+  --status-accel-border: rgba(239, 68, 68, 0.45);
+  --status-accel-text: #f87171;
+
+  /* Paleta científica RdBu_r (acercamiento/inflación rojo vs alejamiento/subsidencia azul) */
+  --sci-uplift: #f43f5e;
+  --sci-subsidence: #38bdf8;
+  --sci-neutral: #e4e4e7;
+  --sci-trend: #f59e0b;
+  --sci-seasonal: #38bdf8;
+  --sci-dem: #a78bfa;
+
+  /* Radios y sombras */
+  --radius-sm: 8px;
+  --radius-md: 12px;
   --radius-lg: 16px;
   --radius-full: 9999px;
-  --border-glass: 1px solid rgba(255, 255, 255, 0.05);
+
+  --shadow-nav: 0 20px 50px rgba(0, 0, 0, 0.78);
+  --shadow-card: 0 10px 30px rgba(0, 0, 0, 0.45);
 }

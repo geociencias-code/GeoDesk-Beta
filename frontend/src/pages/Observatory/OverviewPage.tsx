@@ -210,8 +210,15 @@ export const OverviewPage: React.FC = () => {
               style={{ width: '100%', height: '100%' }}
             >
               <TileLayer
-                url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
-                attribution="&copy; OpenStreetMap &copy; CARTO"
+                url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
+                attribution="Tiles &copy; Esri"
+                maxNativeZoom={16}
+              />
+              <TileLayer
+                url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}"
+                attribution=""
+                maxNativeZoom={16}
+                opacity={0.75}
               />
               {volcanoes.map((v) => {
                 const col = VOLCANO_COLORS[v.id] ?? '#ef4444';
@@ -282,13 +289,18 @@ export const OverviewPage: React.FC = () => {
                     }}
                   >
                     <div className="obs-vcard__head">
+                      <div className="obs-vcard__eyebrow">
+                        <StatusBadge status={v.status} />
+                        <span className="mono" style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>
+                          {v.summit_elevation_m} m s.n.m.
+                        </span>
+                      </div>
                       <div>
                         <h3 className="obs-vcard__name">{v.name}</h3>
                         <div className="obs-vcard__meta">
-                          {v.volcano_type} · {v.summit_elevation_m} m s.n.m.
+                          {v.volcano_type} · {v.region}
                         </div>
                       </div>
-                      <StatusBadge status={v.status} />
                     </div>
 
                     <div className="obs-vcard__metrics">
